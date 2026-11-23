@@ -660,11 +660,11 @@ export function predictionGeometry(
 }
 
 /** Predictions of one run as GeoJSON (orthos: lon/lat; photos: pixel space). */
-export async function predictionsGeojson(runId: number, sourceId?: number, shape?: PredictionShape) {
+export async function predictionsGeojson(runId: number, sourceId?: number, shape?: PredictionShape, minScore?: number) {
   const run = await prisma.visionRun.findUnique({ where: { id: runId }, select: { Job: { select: { mode: true } } } });
   const use: PredictionShape = shape ?? (run?.Job.mode === "segmentation" ? "polygon" : "box");
   const preds = await prisma.visionPrediction.findMany({
-    where: { run_id: runId, ...(sourceId ? { source_id: sourceId } : {}) },
+    where: { run_id: runId, ...(sourceId ? { source_id: sourceId } : {}), ...(minScore ? { score: { gte: minScore } } : {}) },
     include: { Class: { select: { name: true } }, Source: true },
     orderBy: { score: "desc" },
   });
@@ -756,7 +756,7 @@ export async function setObjectSize(jobId: number, value: unknown): Promise<numb
 //   reset       → verdict and its label removed
 
 export type ReviewFilter = {
-  sourceId?: number; classId?: number; review?: "unreviewed" | "correct" | "incorrect" | "all";
+  sourceId?: number; classId?: number; review?: "unreviewed" | "correct" | "incorrect" | "all"; minScore?: number;
   order?: "confident" | "uncertain"; offset?: number; limit?: number;
 };
 
@@ -767,6 +767,7 @@ export async function listPredictionsForReview(runId: number, f: ReviewFilter) {
     ...(f.sourceId ? { source_id: f.sourceId } : {}),
     ...(f.classId ? { class_id: f.classId } : {}),
     ...(f.review && f.review !== "all" ? { review: f.review } : {}),
+    ...(f.minScore ? { score: { gte: f.minScore } } : {}),
   };
   const limit = Math.min(Math.max(f.limit ?? 50, 1), 200);
   const [total, items, counts] = await Promise.all([
@@ -786,9 +787,13 @@ export async function listPredictionsForReview(runId: number, f: ReviewFilter) {
   };
 }
 
+/** How far (metres) a reviewer may move a detection's label from where the model put it. */
+const MAX_MOVE_M = 2;
+
 export async function reviewPrediction(
   jobId: number, predictionId: number,
   verdict: "correct" | "wrong_class" | "not_object" | "reset", classId: number | null, userId: string | null,
+  point?: [number, number] | null,
 ) {
   const p = await prisma.visionPrediction.findFirst({
     where: { id: predictionId, Run: { job_id: jobId } },
@@ -812,10 +817,19 @@ export async function reviewPrediction(
     if (classId === p.class_id) throw new VisionInputError("That's the class it predicted; use Correct");
     labelClass = classId;
   }
+  // The label goes where the reviewer clicked (the plant), else the detection's centre.
+  let at = p.centroid as [number, number];
+  if (point) {
+    const [lon, lat] = point;
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) throw new VisionInputError("Bad position");
+    const dx = (lon - at[0]) * 111_320 * Math.cos((lat * Math.PI) / 180), dy = (lat - at[1]) * 110_574;
+    if (Math.hypot(dx, dy) > MAX_MOVE_M) throw new VisionInputError(`A tag can only be moved ${MAX_MOVE_M} m from the detection`);
+    at = [lon, lat];
+  }
   const data = {
     class_id: labelClass,
     geom_kind: "point",
-    geom: { type: "Point", coordinates: p.centroid } as Prisma.InputJsonValue,
+    geom: { type: "Point", coordinates: at } as Prisma.InputJsonValue,
     origin: verdict === "correct" ? "prediction_confirmed" : "prediction_rejected",
     checked_at: new Date(),
     rejected: false,

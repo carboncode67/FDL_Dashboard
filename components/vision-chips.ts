@@ -15,9 +15,9 @@ export const CHIP_PANE = "chips";
 export const MAX_ZOOM = 25;
 const CACHE = 24;
 
-/** Ground width of a chip: a few object widths (at least 3 m, at most 20 m). */
+/** Ground width of a chip: ~12 object widths (at least 1 m, at most 20 m), so a 3 cm seedling still shows clearly. */
 export function chipSize(objectSize: number | null, minMeters = 0): number {
-  return Math.min(20, Math.max(3, (objectSize ?? 0.5) * 8, minMeters));
+  return Math.min(20, Math.max(1, (objectSize ?? 0.25) * 12, minMeters));
 }
 
 /** Zoom at which `px` screen pixels span `meters` of ground at this latitude. */

@@ -58,6 +58,9 @@ export default function VisionDetectionReview({
   const [error, setError] = useState<string | null>(null);
   const [chipNote, setChipNote] = useState<string | null>(null);
   const [actually, setActually] = useState("");
+  const [minPct, setMinPct] = useState(0);
+  // Where the reviewer clicked the real plant, for the current detection ([lon, lat]).
+  const [moved, setMoved] = useState<[number, number] | null>(null);
 
   const source = sources.find((s) => s.id === sourceId) ?? sources[0];
   const classOf = useMemo(() => new Map(classes.map((c) => [c.id, c])), [classes]);
@@ -85,6 +88,7 @@ export default function VisionDetectionReview({
     if (!source) return { error: "No ortho" };
     const q = new URLSearchParams({ source_id: String(source.id), review: reviewFilter, order, offset: String(offset), limit: String(PAGE) });
     if (classFilter) q.set("class_id", classFilter);
+    if (minPct) q.set("min_score", String(minPct / 100));
     try {
       const res = await fetch(`/api/vision/runs/${runId}/review?${q}`);
       const b = await res.json();
@@ -92,7 +96,7 @@ export default function VisionDetectionReview({
     } catch {
       return { error: "Network error" };
     }
-  }, [runId, source, reviewFilter, order, classFilter]);
+  }, [runId, source, reviewFilter, order, classFilter, minPct]);
 
   const applyPage = useCallback((p: Page, replace: boolean) => {
     if ("error" in p) { setError(p.error); return; }
@@ -104,7 +108,7 @@ export default function VisionDetectionReview({
       const seen = new Set(prev.map((x) => x.id));
       return [...prev, ...p.items.filter((x) => !seen.has(x.id))];
     });
-    if (replace) setPos(0);
+    if (replace) { setPos(0); setMoved(null); }
   }, []);
 
   // (Re)load when the filters change.
@@ -143,10 +147,10 @@ export default function VisionDetectionReview({
 
   const chipMeters = useCallback((it: Item) => chipSize(objectSize, frameMeters(it) * 2.5), [objectSize]);
 
-  // Chip + frames for the current detection; the next two chips load ahead.
+  // Chip for the current detection (the next two load ahead).
   useEffect(() => {
-    const m = map.current, layer = chipLayer.current, g = boxes.current;
-    if (!m || !layer || !g || !item) return;
+    const m = map.current, layer = chipLayer.current;
+    if (!m || !layer || !item) return;
     const [lng, lat] = item.centroid;
     const size = chipMeters(item);
     if (shownId.current !== item.id) {
@@ -154,10 +158,18 @@ export default function VisionDetectionReview({
       shownId.current = item.id;
     }
     const cancel = showChip(layer, loaderRef.current!, lat, lng, size, setChipNote);
-    for (const next of items.slice(pos + 1, pos + 3)) void loaderRef.current!.get(next.centroid[1], next.centroid[0], chipMeters(next));
+    for (const n of items.slice(pos + 1, pos + 3)) void loaderRef.current!.get(n.centroid[1], n.centroid[0], chipMeters(n));
+    return cancel;
+    // Only when the detection changes, not on every list update.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [item?.id, chipMeters, source]);
 
+  // Frames: this detection (moved to where the reviewer clicked, with the
+  // model's original frame dashed), and its neighbours thin.
+  useEffect(() => {
+    const g = boxes.current;
+    if (!g || !item) return;
     g.clearLayers();
-    // Neighbouring detections (from what's loaded) as thin frames.
     for (const o of items) {
       if (o.id === item.id) continue;
       const c = classOf.get(o.class_id);
@@ -165,8 +177,14 @@ export default function VisionDetectionReview({
     }
     const c = classOf.get(item.class_id);
     const color = c?.color ?? "#e11d48";
-    L.rectangle(boxLatLngs(item.bbox), { color: "#fff", weight: 5, fill: false, interactive: false }).addTo(g);
-    L.rectangle(boxLatLngs(item.bbox), { color, weight: 2.5, fill: false, interactive: false }).addTo(g);
+    const [lng0, lat0] = item.centroid;
+    const [lng, lat] = moved ?? item.centroid;
+    const [w, s, e, n] = item.bbox;
+    const dx = lng - lng0, dy = lat - lat0;
+    const frame: Item["bbox"] = [w + dx, s + dy, e + dx, n + dy];
+    if (moved) L.rectangle(boxLatLngs(item.bbox), { color, weight: 1.5, dashArray: "4 4", fill: false, interactive: false }).addTo(g);
+    L.rectangle(boxLatLngs(frame), { color: "#fff", weight: 5, fill: false, interactive: false }).addTo(g);
+    L.rectangle(boxLatLngs(frame), { color, weight: 2.5, fill: false, interactive: false }).addTo(g);
     L.marker([lat, lng], {
       interactive: false,
       icon: L.divIcon({
@@ -174,11 +192,20 @@ export default function VisionDetectionReview({
         html: `<div style="width:14px;height:14px;position:relative"><div style="position:absolute;left:6px;top:0;width:2px;height:14px;background:${color};box-shadow:0 0 2px #000"></div><div style="position:absolute;top:6px;left:0;height:2px;width:14px;background:${color};box-shadow:0 0 2px #000"></div></div>`,
       }),
     }).addTo(g);
-    return cancel;
-  }, [item, items, pos, classOf, chipMeters, source]);
+  }, [item, items, moved, classOf]);
+
+  // Click the image = "the plant is here": moves the tag for this detection.
+  useEffect(() => {
+    const m = map.current;
+    if (!m || !item || !canEdit) return;
+    const onClick = (e: L.LeafletMouseEvent) => setMoved([e.latlng.lng, e.latlng.lat]);
+    m.on("click", onClick);
+    return () => { m.off("click", onClick); };
+  }, [item, canEdit]);
 
   const next = useCallback(() => {
     setActually("");
+    setMoved(null);
     const n = pos + 1;
     // Near the end of what's loaded: fetch more. The offset is how many loaded
     // items still match the filter (reviewed ones dropped out of "unreviewed").
@@ -186,7 +213,7 @@ export default function VisionDetectionReview({
     if (n >= items.length - 5 && total != null && stillMatching < total) fetchMore(stillMatching);
     setPos(Math.min(n, Math.max(items.length - 1, 0)));
   }, [pos, items, total, reviewFilter, fetchMore]);
-  const prev = useCallback(() => { setActually(""); setPos((p) => Math.max(p - 1, 0)); }, []);
+  const prev = useCallback(() => { setActually(""); setMoved(null); setPos((p) => Math.max(p - 1, 0)); }, []);
 
   const verdict = useCallback(async (v: "correct" | "wrong_class" | "not_object" | "reset", classId?: number) => {
     if (!item || !canEdit) return;
@@ -195,7 +222,7 @@ export default function VisionDetectionReview({
     try {
       const res = await fetch(`/api/vision/predictions/${item.id}/review`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ verdict: v, ...(classId ? { class_id: classId } : {}) }),
+        body: JSON.stringify({ verdict: v, ...(classId ? { class_id: classId } : {}), ...(moved && v !== "not_object" && v !== "reset" ? { point: moved } : {}) }),
       });
       const b = await res.json().catch(() => ({}));
       if (!res.ok) { setError(b.error ?? `Failed (${res.status})`); return; }
@@ -208,7 +235,7 @@ export default function VisionDetectionReview({
     } finally {
       setBusy(false);
     }
-  }, [item, canEdit, next]);
+  }, [item, canEdit, next, moved]);
 
   // Keys: Enter/C correct, X not a plant, ←/→ step, Esc close.
   useEffect(() => {
@@ -276,6 +303,12 @@ export default function VisionDetectionReview({
               <option value="uncertain">Least confident first</option>
             </select>
           </label>
+          <label className="space-y-1">
+            <span className="block text-xs text-stone-500">Min. confidence</span>
+            <select className={selectCls} value={minPct} onChange={(e) => setMinPct(Number(e.target.value))}>
+              {[0, 50, 70, 80, 90, 95, 99, 100].map((v) => <option key={v} value={v}>{v === 0 ? "Any" : `${v}%`}</option>)}
+            </select>
+          </label>
           {total != null && <span className="pb-1.5 text-xs text-stone-500">{total} match</span>}
         </div>
 
@@ -318,8 +351,18 @@ export default function VisionDetectionReview({
             )}
           </div>
         )}
+        {moved && (
+          <p className="text-xs text-blue-700">
+            Tag moved to where you clicked (the model&apos;s frame is dashed). Correct / Wrong species will put the label there.{" "}
+            <button className="underline" onClick={() => setMoved(null)}>Put it back</button>
+          </p>
+        )}
         <p className="text-xs text-stone-400">
-          The thick frame is this detection; thin frames are others nearby. After reviewing, run again to train on your verdicts.
+          The thick frame is this detection; thin frames are others nearby. Click the image to move the tag onto the plant before
+          your verdict. After reviewing, run again to train on your verdicts.{" "}
+          <a className="text-blue-600 hover:underline" href={`/api/vision/runs/${runId}/predictions${minPct ? `?min_score=${minPct / 100}` : ""}`}>
+            Download {minPct ? `detections ≥ ${minPct}%` : "all detections"} (GeoJSON)
+          </a>
         </p>
       </div>
     </div>

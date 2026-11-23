@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { predictionsGeojson, type PredictionShape } from "@/lib/vision";
 
 // A run's predictions as GeoJSON (download). ?source_id= narrows to one
-// source; ?shape=box|point|polygon picks the geometry (default: detection
+// source; ?min_score=0..1 drops weaker detections; ?shape=box|point|polygon picks the geometry (default: detection
 // frames for detection jobs, outlines for segmentation). Ortho features are
 // lon/lat; photo features are in pixel space (properties.space says which).
 export const runtime = "nodejs";
@@ -21,7 +21,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ runId: s
     const sourceId = Number(url.searchParams.get("source_id"));
     const shapeParam = url.searchParams.get("shape");
     const shape = (["box", "point", "polygon"] as const).includes(shapeParam as PredictionShape) ? (shapeParam as PredictionShape) : undefined;
-    const fc = await predictionsGeojson(run.id, Number.isInteger(sourceId) && sourceId > 0 ? sourceId : undefined, shape);
+    const minScore = Math.min(Math.max(Number(url.searchParams.get("min_score")) || 0, 0), 1);
+    const fc = await predictionsGeojson(run.id, Number.isInteger(sourceId) && sourceId > 0 ? sourceId : undefined, shape, minScore || undefined);
     return new NextResponse(JSON.stringify(fc), {
       headers: {
         "Content-Type": "application/geo+json",

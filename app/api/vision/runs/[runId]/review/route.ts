@@ -5,7 +5,7 @@ import { prisma } from "@/lib/prisma";
 import { listPredictionsForReview } from "@/lib/vision";
 
 // A page of a run's ortho detections for the review panel.
-// ?source_id= &class_id= &review=unreviewed|correct|incorrect|all &order=confident|uncertain &offset= &limit=
+// ?source_id= &class_id= &review=unreviewed|correct|incorrect|all &min_score=0..1 &order=confident|uncertain &offset= &limit=
 export const runtime = "nodejs";
 
 export async function GET(req: Request, { params }: { params: Promise<{ runId: string }> }) {
@@ -22,6 +22,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ runId: s
       sourceId: num("source_id"), classId: num("class_id"),
       review: review === "correct" || review === "incorrect" || review === "all" ? review : "unreviewed",
       order: q.get("order") === "uncertain" ? "uncertain" : "confident",
+      minScore: Math.min(Math.max(Number(q.get("min_score")) || 0, 0), 1),
       offset: Number(q.get("offset")) || 0, limit: num("limit"),
     }));
   });
