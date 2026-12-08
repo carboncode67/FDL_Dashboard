@@ -39,7 +39,7 @@ PGPASSWORD=$FDL_DB_PASSWORD psql -h <fresh-host> -p <port> -U nocodb -d nocodb -
 
 ## Route Guard (`proxy.ts`)
 
-`proxy.ts` is the Next.js 16 equivalent of `middleware.ts`. Every new API route that uses Bearer-token auth (not session auth) **must** be added to the `isMobileApi` check or it will 307-redirect to `/login`. The current exemptions are `/api/upload`, `/api/files`, `/api/data`, `/api/contacts`, `/api/whatsapp`, `/api/agent/` (Agents), and farm sub-routes ending in `/summary` or `/transcript`. Add new bearer-token routes here before deploying.
+`proxy.ts` is the Next.js 16 equivalent of `middleware.ts`. Every new API route that uses Bearer-token auth (not session auth) **must** be added to the `isMobileApi` check or it will 307-redirect to `/login`. The current exemptions are `/api/upload`, `/api/files`, `/api/data`, `/api/contacts` (exact) + `/api/contacts/by-phone/*` only (OFEDashBot service token; every other `/api/contacts/*` route is session-only, never widen this back to a prefix), `/api/whatsapp`, `/api/agent/` (Agents), and farm sub-routes ending in `/summary` or `/transcript`. Add new bearer-token routes here before deploying.
 
 ## Server / Client Component Pattern
 

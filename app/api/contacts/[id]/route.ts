@@ -7,13 +7,20 @@ import { runWithTenant } from "@/lib/lab-db";
 
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   return runWithTenant(async () => {
+  const session = await auth();
+  if (!session?.user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+
   const { id } = await params;
   const contact = await prisma.contact.findUnique({
     where: { id: parseInt(id) },
     include: { Farm: { select: { id: true, Farm_Name: true } } },
   });
   if (!contact) return NextResponse.json({ error: "Not found" }, { status: 404 });
-  return NextResponse.json(contact);
+  // Never return the upload bearer token from a read; the QR route covers the
+  // one legitimate need for it.
+  // eslint-disable-next-line @typescript-eslint/no-unused-vars
+  const { token: _token, ...safe } = contact;
+  return NextResponse.json(safe);
   });
 }
 

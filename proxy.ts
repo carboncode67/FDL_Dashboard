@@ -18,7 +18,11 @@ export default auth((req) => {
   const isMobileApi = nextUrl.pathname.startsWith("/api/upload")   ||
                       nextUrl.pathname.startsWith("/api/files")    ||
                       nextUrl.pathname.startsWith("/api/data")     ||
-                      nextUrl.pathname.startsWith("/api/contacts") ||
+                      // OFEDashBot only: list + by-phone (service token).
+                      // Do NOT widen to /api/contacts/* — per-contact routes
+                      // are session-only.
+                      nextUrl.pathname === "/api/contacts" ||
+                      nextUrl.pathname.startsWith("/api/contacts/by-phone/") ||
                       nextUrl.pathname.startsWith("/api/whatsapp") ||
                       // Agents — lib/agent/auth.ts (Agent_Tokens only)
                       nextUrl.pathname.startsWith("/api/agent/") ||
